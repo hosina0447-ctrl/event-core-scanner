@@ -393,7 +393,7 @@ function renderList() {
       action.innerHTML =
         '<div style="display:flex; align-items:center; gap:8px;">' +
           '<span style="color:#12A67A; font-weight:700;">✓ 受付済</span>' +
-          '<button class="secondary btn-undo" style="width:auto; min-height:40px; padding:0 12px; font-size:13px;">取消</button>' +
+          '<button class="secondary btn-undo" style="width:auto; min-height:40px; padding:0 12px; font-size:13px;">未受付にもどす</button>' +
         '</div>';
       action.querySelector('.btn-undo').onclick = function () { rowAction(this, 'unmark', x); };
     } else {
@@ -409,7 +409,7 @@ function renderList() {
   });
 }
 
-/** 一覧のボタン操作（受付する／取消） */
+/** 一覧のボタン操作（受付する／未受付にもどす） */
 function rowAction(button, action, x) {
   button.disabled = true;
   var original = button.textContent;
