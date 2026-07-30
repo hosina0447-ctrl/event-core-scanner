@@ -217,8 +217,14 @@ function loadEvents() {
         opt.dataset.name = ev.name;
         select.appendChild(opt);
       });
-      var saved = localStorage.getItem('ec_event');
+      // 受付画面から「カメラで読み取る」で来た場合は、その行事をそのまま使う
+      var fromUrl = new URLSearchParams(location.search).get('event');
+      var saved = fromUrl || localStorage.getItem('ec_event');
       if (saved) select.value = saved;
+      if (fromUrl && select.value === fromUrl) {
+        startScanning();
+        return;
+      }
       show('event-screen');
     })
     .catch(function (e) {
