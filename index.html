@@ -121,8 +121,10 @@
 </div>
 
 <script>
-// 接続先のApps Script。?app=... で上書きできる（再デプロイでURLが変わった場合用）
-var DEFAULT_APP_URL = 'https://script.google.com/macros/s/AKfycby5ZYAfDQZ_ZlwDd5fXbUD7CQvW3PtBqp_1MBA_aOZCZWBf9drGw8ONH3S3lZVUMY_N/exec';
+// 接続先のApps Script（Event Core の唯一の公開URL）。
+// デプロイは必ず event-core-gas の deploy.sh から行うこと。
+// 新しいデプロイを作らず、このURLの中身だけを差し替える運用にしている。
+var DEFAULT_APP_URL = 'https://script.google.com/macros/s/AKfycbwh6ACr6pKZdffMhG2T3pkw0qULA_ISr-NHtKkYEGfiNjmEZsEZJkfIue5BVOcFQAop/exec';
 
 var appUrl = new URLSearchParams(location.search).get('app') ||
   localStorage.getItem('ec_app_url') || DEFAULT_APP_URL;
