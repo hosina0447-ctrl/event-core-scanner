@@ -126,9 +126,18 @@
 // 新しいデプロイを作らず、このURLの中身だけを差し替える運用にしている。
 var DEFAULT_APP_URL = 'https://script.google.com/macros/s/AKfycbwh6ACr6pKZdffMhG2T3pkw0qULA_ISr-NHtKkYEGfiNjmEZsEZJkfIue5BVOcFQAop/exec';
 
-var appUrl = new URLSearchParams(location.search).get('app') ||
-  localStorage.getItem('ec_app_url') || DEFAULT_APP_URL;
-localStorage.setItem('ec_app_url', appUrl);
+/*
+ * 接続先の決め方。
+ * 端末に記憶するのは「?app= で明示的に指定されたとき」だけにする。
+ * 以前は毎回自動で記憶していたため、上のDEFAULT_APP_URLを直しても
+ * 古い接続先を覚えている端末がそのまま使い続けてしまう不具合があった（2026-07-29修正）。
+ */
+var appOverride = new URLSearchParams(location.search).get('app');
+if (appOverride) {
+  localStorage.setItem('ec_app_url_override', appOverride);
+}
+localStorage.removeItem('ec_app_url'); // 旧方式で自動保存された値は破棄する
+var appUrl = appOverride || localStorage.getItem('ec_app_url_override') || DEFAULT_APP_URL;
 
 var token = localStorage.getItem('ec_token') || '';
 var currentEvent = null;
