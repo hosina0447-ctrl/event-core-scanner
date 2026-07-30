@@ -72,28 +72,19 @@
 
 <div class="container">
 
-  <!-- ログイン -->
+  <!-- パスコード入力（受付担当。管理者IDは不要） -->
   <div id="login-screen" class="card hidden">
-    <h2>管理者ログイン</h2>
-    <p class="muted" style="margin-bottom:14px;">Event Core の管理者IDでログインしてください。</p>
-    <label>ログインID</label>
-    <input type="text" id="login-id" autocomplete="username" autocapitalize="off">
-    <label>パスワード</label>
-    <input type="password" id="login-password" autocomplete="current-password">
-    <button class="primary" id="login-button" onclick="doLogin()">ログイン</button>
+    <h2>受付をはじめる</h2>
+    <p class="muted" style="margin-bottom:14px;" id="login-guide">
+      受付用のパスコードを入力してください。
+    </p>
+    <label>パスコード</label>
+    <input type="password" id="passcode" inputmode="text" autocomplete="off" autocapitalize="off">
+    <button class="primary" id="login-button" onclick="doLogin()">受付をはじめる</button>
     <p class="error hidden" id="login-error"></p>
   </div>
 
-  <!-- 行事の選択 -->
-  <div id="event-screen" class="card hidden">
-    <h2>受付する行事を選ぶ</h2>
-    <select id="event-select"></select>
-    <button class="primary" onclick="startScanning()">この行事で受付を始める</button>
-    <button class="secondary" style="margin-top:10px;" onclick="logout()">ログアウト</button>
-    <p class="error hidden" id="event-error"></p>
-  </div>
-
-  <!-- スキャン -->
+  <!-- 受付（QR読み取り／一覧の2モード） -->
   <div id="scan-screen" class="hidden">
     <div id="banner" class="hidden">
       <div class="big" id="banner-title"></div>
@@ -102,18 +93,30 @@
 
     <div class="card">
       <div class="count" id="count-text"></div>
+      <div class="row">
+        <button class="primary" id="tab-qr" onclick="setMode('qr')">📷 QRで読み取る</button>
+        <button class="secondary" id="tab-list" onclick="setMode('list')">📋 一覧から探す</button>
+      </div>
+    </div>
+
+    <!-- QRモード -->
+    <div id="qr-panel" class="card">
       <div id="reader"></div>
       <p class="muted" style="text-align:center; margin:12px 0 0;" id="scan-hint">
         参加者のQRコードを枠内に映してください
       </p>
     </div>
 
-    <div class="card">
-      <p class="muted" style="margin:0 0 10px;">QRを読み取れないときは、受付簿でお名前を確認してください。</p>
-      <div class="row">
-        <button class="secondary" onclick="backToEvents()">行事を変える</button>
-        <button class="secondary" onclick="logout()">ログアウト</button>
+    <!-- 一覧モード -->
+    <div id="list-panel" class="hidden">
+      <div class="card">
+        <input type="text" id="search" placeholder="単会・氏名で検索" oninput="renderList()" style="margin:0;">
       </div>
+      <div id="list"></div>
+    </div>
+
+    <div class="card">
+      <button class="secondary" onclick="logout()">受付を終える</button>
     </div>
   </div>
 
@@ -133,29 +136,43 @@ var DEFAULT_APP_URL = 'https://script.google.com/macros/s/AKfycbwh6ACr6pKZdffMhG
  * 古い接続先を覚えている端末がそのまま使い続けてしまう不具合があった（2026-07-29修正）。
  */
 var appOverride = new URLSearchParams(location.search).get('app');
-if (appOverride) {
-  localStorage.setItem('ec_app_url_override', appOverride);
-}
+if (appOverride) localStorage.setItem('ec_app_url_override', appOverride);
 localStorage.removeItem('ec_app_url'); // 旧方式で自動保存された値は破棄する
 var appUrl = appOverride || localStorage.getItem('ec_app_url_override') || DEFAULT_APP_URL;
 
-var token = localStorage.getItem('ec_token') || '';
+// この受付URLがどの行事のものか。管理画面が発行したURLに含まれている
+var eventId = new URLSearchParams(location.search).get('event') || '';
+
+// ログインの記憶は行事ごとに分ける（別の行事のURLを開いたら入り直す）
+var tokenKey = 'ec_rt_' + eventId;
+var token = localStorage.getItem(tokenKey) || '';
+
 var currentEvent = null;
+var items = [];
+var mode = 'qr';
 var scanner = null;
 var busy = false;
 var lastScan = { text: '', at: 0 };
 var doneCount = 0;
 
 window.addEventListener('load', function () {
+  if (!eventId) {
+    document.getElementById('login-guide').textContent =
+      'この画面は、管理画面で発行した受付URLから開いてください。（行事が指定されていません）';
+    document.getElementById('passcode').style.display = 'none';
+    document.getElementById('login-button').style.display = 'none';
+    show('login-screen');
+    return;
+  }
   if (token) {
-    loadEvents();
+    loadList(true);
   } else {
     show('login-screen');
   }
 });
 
 function show(id) {
-  ['login-screen', 'event-screen', 'scan-screen'].forEach(function (s) {
+  ['login-screen', 'scan-screen'].forEach(function (s) {
     document.getElementById(s).classList.toggle('hidden', s !== id);
   });
 }
@@ -173,31 +190,30 @@ function api(payload) {
   }).then(function (r) { return r.json(); });
 }
 
-// ---- ログイン ----
+// ---- パスコードで受付を開始 ----
 function doLogin() {
   var button = document.getElementById('login-button');
   var error = document.getElementById('login-error');
-  var id = document.getElementById('login-id').value;
-  var pw = document.getElementById('login-password').value;
-  if (!id || !pw) { showErr(error, 'ログインIDとパスワードを入力してください'); return; }
+  var passcode = document.getElementById('passcode').value;
+  if (!passcode) { showErr(error, 'パスコードを入力してください'); return; }
 
   button.disabled = true;
-  button.textContent = 'ログイン中...';
+  button.textContent = '確認中...';
   error.classList.add('hidden');
 
-  api({ action: 'login', loginId: id, password: pw })
+  api({ action: 'receptionLogin', eventId: eventId, passcode: passcode })
     .then(function (res) {
       button.disabled = false;
-      button.textContent = 'ログイン';
+      button.textContent = '受付をはじめる';
       if (!res.ok) { showErr(error, res.message); return; }
       token = res.token;
-      localStorage.setItem('ec_token', token);
-      document.getElementById('login-password').value = '';
-      loadEvents();
+      localStorage.setItem(tokenKey, token);
+      document.getElementById('passcode').value = '';
+      loadList(true);
     })
     .catch(function (e) {
       button.disabled = false;
-      button.textContent = 'ログイン';
+      button.textContent = '受付をはじめる';
       showErr(error, '通信に失敗しました: ' + e.message);
     });
 }
@@ -205,7 +221,7 @@ function doLogin() {
 function logout() {
   stopScanner();
   token = '';
-  localStorage.removeItem('ec_token');
+  localStorage.removeItem(tokenKey);
   show('login-screen');
 }
 
@@ -214,63 +230,66 @@ function showErr(el, message) {
   el.classList.remove('hidden');
 }
 
-// ---- 行事の選択 ----
-function loadEvents() {
-  api({ action: 'events', token: token })
+/** セッション切れなら入り直してもらう。それ以外は画面に出す */
+function handleApiError(message) {
+  if (String(message).indexOf('セッション') !== -1 || String(message).indexOf('権限') !== -1) {
+    token = '';
+    localStorage.removeItem(tokenKey);
+    show('login-screen');
+    showErr(document.getElementById('login-error'), 'もう一度パスコードを入力してください。');
+    return true;
+  }
+  return false;
+}
+
+// ---- 参加者一覧の読み込み ----
+function loadList(firstTime) {
+  return api({ action: 'list', token: token, eventId: eventId })
     .then(function (res) {
-      if (!res.ok) { handleAuthError(res.message); return; }
-      var select = document.getElementById('event-select');
-      select.innerHTML = '';
-      (res.events || []).forEach(function (ev) {
-        var opt = document.createElement('option');
-        opt.value = ev.eventId;
-        opt.textContent = ev.name + '（' + ev.date + '／申込' + ev.responseCount + '名）';
-        opt.dataset.name = ev.name;
-        select.appendChild(opt);
-      });
-      // 受付画面から「カメラで読み取る」で来た場合は、その行事をそのまま使う
-      var fromUrl = new URLSearchParams(location.search).get('event');
-      var saved = fromUrl || localStorage.getItem('ec_event');
-      if (saved) select.value = saved;
-      if (fromUrl && select.value === fromUrl) {
-        startScanning();
+      if (!res.ok) {
+        if (handleApiError(res.message)) return;
+        banner('error', res.message, '');
         return;
       }
-      show('event-screen');
+      currentEvent = res.event;
+      items = res.list;
+      document.getElementById('header-sub').textContent =
+        currentEvent.name + (currentEvent.fee ? '　会費 ' + currentEvent.fee + '円' : '');
+      updateCount();
+      renderList();
+      if (firstTime) {
+        show('scan-screen');
+        setMode('qr');
+      }
     })
-    .catch(function (e) {
-      showErr(document.getElementById('event-error'), '通信に失敗しました: ' + e.message);
-      show('event-screen');
-    });
+    .catch(function (e) { banner('error', '通信に失敗しました', e.message); });
 }
 
-function handleAuthError(message) {
-  if (String(message).indexOf('セッション') !== -1) {
-    token = '';
-    localStorage.removeItem('ec_token');
-    show('login-screen');
-    showErr(document.getElementById('login-error'), 'セッションが切れました。もう一度ログインしてください。');
-    return;
+function updateCount() {
+  var received = items.filter(function (x) { return !!x.paidAt; }).length;
+  document.getElementById('count-text').textContent =
+    '受付 ' + received + ' / ' + items.length + '名（この端末で ' + doneCount + '名）';
+}
+
+// ---- モード切替 ----
+function setMode(next) {
+  mode = next;
+  document.getElementById('qr-panel').classList.toggle('hidden', mode !== 'qr');
+  document.getElementById('list-panel').classList.toggle('hidden', mode !== 'list');
+  document.getElementById('tab-qr').className = mode === 'qr' ? 'primary' : 'secondary';
+  document.getElementById('tab-list').className = mode === 'list' ? 'primary' : 'secondary';
+
+  if (mode === 'qr') {
+    startScanner();
+  } else {
+    stopScanner();
+    renderList();
   }
-  showErr(document.getElementById('event-error'), message);
 }
 
-function backToEvents() {
-  stopScanner();
-  loadEvents();
-}
-
-// ---- スキャン ----
-function startScanning() {
-  var select = document.getElementById('event-select');
-  if (!select.value) { showErr(document.getElementById('event-error'), '行事を選んでください'); return; }
-  currentEvent = { id: select.value, name: select.selectedOptions[0].dataset.name };
-  localStorage.setItem('ec_event', currentEvent.id);
-  document.getElementById('header-sub').textContent = currentEvent.name;
-  doneCount = 0;
-  updateCount();
-  show('scan-screen');
-
+// ---- QR読み取り ----
+function startScanner() {
+  if (scanner) return;
   scanner = new Html5Qrcode('reader');
   scanner.start(
     { facingMode: 'environment' },
@@ -278,10 +297,11 @@ function startScanning() {
     onScan,
     function () { /* 読み取り失敗はフレームごとに大量に出るので無視 */ }
   ).catch(function (err) {
-    document.getElementById('scan-hint').textContent =
-      'カメラを起動できませんでした：' + err +
-      '\n\nブラウザのカメラ許可設定をご確認ください。';
-    document.getElementById('scan-hint').style.whiteSpace = 'pre-wrap';
+    scanner = null;
+    var hint = document.getElementById('scan-hint');
+    hint.style.whiteSpace = 'pre-wrap';
+    hint.textContent = 'カメラを起動できませんでした：' + err +
+      '\n\n「一覧から探す」でお名前から受付できます。';
   });
 }
 
@@ -300,11 +320,11 @@ function onScan(text) {
   busy = true;
   buzz();
 
-  api({ action: 'checkin', token: token, eventId: currentEvent.id, responseId: text })
+  api({ action: 'checkin', token: token, eventId: eventId, responseId: text })
     .then(function (res) {
       busy = false;
       if (!res.ok) {
-        if (String(res.message).indexOf('セッション') !== -1) { stopScanner(); handleAuthError(res.message); return; }
+        if (handleApiError(res.message)) { stopScanner(); return; }
         banner('error', res.message, '');
         return;
       }
@@ -313,19 +333,8 @@ function onScan(text) {
         return;
       }
       doneCount++;
-      updateCount();
-      var note = '';
-      if (res.receiptIssued) {
-        note = '領収証 ' + res.receiptNumber + ' を発行しました';
-        if (res.dryRun) note += '（テスト中のためメール未送信）';
-        else note += '（メール送信済み）';
-      } else if (res.receiptSkippedReason) {
-        note = res.receiptSkippedReason;
-      }
-      if (res.attend && res.attend !== '参加') {
-        note = (note ? note + '\n' : '') + '参加区分：' + (res.attend === '早めに帰る' ? '早退' : res.attend);
-      }
-      banner('ok', res.name + ' さん　受付完了', note);
+      banner('ok', res.name + ' さん　受付完了', buildReceiptNote(res));
+      loadList(false);
     })
     .catch(function (e) {
       busy = false;
@@ -333,6 +342,137 @@ function onScan(text) {
     });
 }
 
+function buildReceiptNote(res) {
+  var note = '';
+  if (res.receiptIssued) {
+    note = '領収証 ' + res.receiptNumber + ' を発行しました';
+    note += res.dryRun ? '（テスト中のためメール未送信）' : '（メール送信済み）';
+  } else if (res.receiptSkippedReason) {
+    note = res.receiptSkippedReason;
+  }
+  if (res.attend && res.attend !== '参加') {
+    note = (note ? note + '\n' : '') + '参加区分：' + (res.attend === '早めに帰る' ? '早退' : res.attend);
+  }
+  return note;
+}
+
+// ---- 一覧から受付 ----
+function renderList() {
+  if (mode !== 'list') return;
+  var box = document.getElementById('list');
+  var q = (document.getElementById('search').value || '').trim();
+  var filtered = q
+    ? items.filter(function (x) { return (x.tankai + x.name).indexOf(q) !== -1; })
+    : items;
+
+  box.innerHTML = '';
+  if (filtered.length === 0) {
+    box.innerHTML = '<div class="card"><p class="muted">該当する人がいません</p></div>';
+    return;
+  }
+
+  filtered.forEach(function (x) {
+    var card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML =
+      '<div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">' +
+        '<div>' +
+          '<div class="r-name" style="font-weight:700; font-size:18px;"></div>' +
+          '<div class="r-meta muted" style="margin-top:2px;"></div>' +
+        '</div>' +
+        '<div class="r-action"></div>' +
+      '</div>';
+    card.querySelector('.r-name').textContent = x.name;
+    var meta = [x.tankai];
+    if (x.attend !== '参加') meta.push(x.attend === '早めに帰る' ? '早退' : x.attend);
+    if (x.receiptNeeded) meta.push('領収証希望');
+    card.querySelector('.r-meta').textContent = meta.join('・');
+
+    var action = card.querySelector('.r-action');
+    if (x.paidAt) {
+      action.innerHTML =
+        '<div style="display:flex; align-items:center; gap:8px;">' +
+          '<span style="color:#12A67A; font-weight:700;">✓ 受付済</span>' +
+          '<button class="secondary btn-undo" style="width:auto; min-height:40px; padding:0 12px; font-size:13px;">取消</button>' +
+        '</div>';
+      action.querySelector('.btn-undo').onclick = function () { rowAction(this, 'unmark', x); };
+    } else {
+      action.innerHTML =
+        '<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">' +
+          '<button class="primary btn-mark" style="width:auto; padding:0 20px;">受付する</button>' +
+          '<button class="secondary btn-cancel" style="width:auto; min-height:40px; padding:0 12px; font-size:13px; color:#C94A4A; border-color:#C94A4A;">欠席</button>' +
+        '</div>';
+      action.querySelector('.btn-mark').onclick = function () { rowAction(this, 'mark', x); };
+      action.querySelector('.btn-cancel').onclick = function () { confirmCancel(this, x); };
+    }
+    box.appendChild(card);
+  });
+}
+
+/** 一覧のボタン操作（受付する／取消） */
+function rowAction(button, action, x) {
+  button.disabled = true;
+  var original = button.textContent;
+  button.textContent = '処理中...';
+  api({ action: action, token: token, responseId: x.responseId })
+    .then(function (res) {
+      button.disabled = false;
+      button.textContent = original;
+      if (!res.ok) {
+        if (handleApiError(res.message)) return;
+        banner('error', res.message, '');
+        return;
+      }
+      if (action === 'mark') {
+        doneCount++;
+        banner('ok', x.name + ' さん　受付完了', buildReceiptNote(res));
+      }
+      loadList(false);
+    })
+    .catch(function (e) {
+      button.disabled = false;
+      button.textContent = original;
+      banner('error', '通信に失敗しました', e.message);
+    });
+}
+
+/** 欠席（キャンセル）は誤操作が痛いので2回タップで実行する */
+function confirmCancel(button, x) {
+  if (button.dataset.confirming !== '1') {
+    button.dataset.confirming = '1';
+    button.textContent = '本当に欠席？';
+    clearTimeout(button._t);
+    button._t = setTimeout(function () {
+      button.dataset.confirming = '';
+      button.textContent = '欠席';
+    }, 5000);
+    return;
+  }
+  clearTimeout(button._t);
+  button.disabled = true;
+  button.textContent = '処理中...';
+  api({ action: 'cancel', token: token, responseId: x.responseId })
+    .then(function (res) {
+      if (!res.ok) {
+        button.disabled = false;
+        button.dataset.confirming = '';
+        button.textContent = '欠席';
+        if (handleApiError(res.message)) return;
+        banner('error', res.message, '');
+        return;
+      }
+      banner('warn', x.name + ' さんを欠席にしました', '本人へキャンセルの連絡メールを送信しました');
+      loadList(false);
+    })
+    .catch(function (e) {
+      button.disabled = false;
+      button.dataset.confirming = '';
+      button.textContent = '欠席';
+      banner('error', '通信に失敗しました', e.message);
+    });
+}
+
+// ---- 結果表示 ----
 function banner(kind, title, note) {
   var colors = {
     ok:    { bg: '#E9F8F1', fg: '#12A67A' },
@@ -350,10 +490,7 @@ function banner(kind, title, note) {
   n.style.color = c.fg;
   n.style.whiteSpace = 'pre-wrap';
   n.textContent = note || '';
-}
-
-function updateCount() {
-  document.getElementById('count-text').textContent = 'この端末で受付：' + doneCount + '名';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 /** 読み取ったことが手元で分かるように、可能なら振動させる */
