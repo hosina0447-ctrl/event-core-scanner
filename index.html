@@ -132,7 +132,8 @@
     </div>
   </div>
 
-  <p class="muted" style="text-align:center; margin-top:20px;">Event Core / 埼玉県倫理法人会朝礼委員会</p>
+  <!-- 複数の団体で共用するため、団体名は入れない -->
+  <p class="muted" style="text-align:center; margin-top:20px;">Event Core</p>
 </div>
 
 <script>
@@ -281,7 +282,7 @@ function loadList(firstTime) {
       currentEvent = res.event;
       items = res.list;
       document.getElementById('header-sub').textContent =
-        currentEvent.name + (currentEvent.fee ? '　会費 ' + currentEvent.fee + '円' : '');
+        currentEvent.name + (currentEvent.fee ? '　受講料 ' + currentEvent.fee + '円' : '');
       buildDateTabs();
       updateCount();
       renderList();
@@ -334,12 +335,23 @@ function buildDateTabs() {
 /** いま表示対象になっている申込者（日程で絞った結果） */
 function visibleItems() {
   if (!activeDate) return items;
-  return items.filter(function (x) { return x.selectedDate === activeDate; });
+  return items.filter(function (x) {
+    return (x.selectedDates || []).indexOf(activeDate) !== -1;
+  });
+}
+
+/**
+ * その人がいま受付中の日について済んでいるか。
+ * 日程を指定していない行事では、これまでどおり受領日時の有無で判断する。
+ */
+function isReceived(x) {
+  if (!activeDate) return !!x.paidAt;
+  return (x.receivedDates || []).indexOf(activeDate) !== -1;
 }
 
 function updateCount() {
   var shown = visibleItems();
-  var received = shown.filter(function (x) { return !!x.paidAt; }).length;
+  var received = shown.filter(isReceived).length;
   var label = activeDate ? shortDate(activeDate) + '　' : '';
   document.getElementById('count-text').textContent =
     label + '受付 ' + received + ' / ' + shown.length + '名（この端末で ' + doneCount + '名）';
@@ -392,7 +404,7 @@ function onScan(text) {
   // スキャン成功したらカメラをすぐ閉じる（電池節約）
   closeCamera();
 
-  api({ action: 'checkin', token: token, eventId: eventId, responseId: text })
+  api({ action: 'checkin', token: token, eventId: eventId, responseId: text, date: activeDate })
     .then(function (res) {
       busy = false;
       if (!res.ok) {
@@ -406,11 +418,12 @@ function onScan(text) {
       }
       doneCount++;
       // 別の日程で申し込んだ人が来た場合。受付は通したうえで気づけるようにする
-      var wrongDay = activeDate && res.selectedDate && res.selectedDate !== activeDate;
+      var applied = res.selectedDates || [];
+      var wrongDay = activeDate && applied.length && applied.indexOf(activeDate) === -1;
       var note = buildReceiptNote(res);
       if (wrongDay) {
         note = (note ? note + '\n' : '') +
-          '※この方の申込は ' + shortDate(res.selectedDate) + ' です（受付は済ませました）';
+          '※この方の申込は ' + applied.map(shortDate).join('・') + ' です（受付は済ませました）';
       }
       banner(wrongDay ? 'warn' : 'ok', res.name + ' さん　受付完了',
         note + '\n\n次の人を受付するには「QRで受付する」を押してください');
@@ -468,13 +481,15 @@ function renderList() {
     card.querySelector('.r-name').textContent = num + '. ' + x.name;
     var tankaiParts = [x.tankai];
     // 「すべて」表示のときだけ日付を添える。日程で絞っているときは全員同じなので出さない
-    if (!activeDate && x.selectedDate) tankaiParts.push(shortDate(x.selectedDate));
+    if (!activeDate && (x.selectedDates || []).length) {
+      tankaiParts.push(x.selectedDates.map(shortDate).join('・'));
+    }
     if (x.attend !== '参加') tankaiParts.push(x.attend === '早めに帰る' ? '早退' : x.attend);
     if (x.receiptNeeded) tankaiParts.push('領収証希望');
     card.querySelector('.r-tankai').textContent = tankaiParts.join('・');
 
     var action = card.querySelector('.r-action');
-    if (x.paidAt) {
+    if (isReceived(x)) {
       action.innerHTML =
         '<div style="display:flex; align-items:center; gap:8px;">' +
           '<span style="color:#12A67A; font-weight:700;">✓ 受付済み</span>' +
@@ -498,7 +513,7 @@ function rowAction(button, action, x) {
   button.disabled = true;
   var original = button.textContent;
   button.textContent = '処理中...';
-  api({ action: action, token: token, responseId: x.responseId })
+  api({ action: action, token: token, responseId: x.responseId, date: activeDate })
     .then(function (res) {
       button.disabled = false;
       button.textContent = original;
