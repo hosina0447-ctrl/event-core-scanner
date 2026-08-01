@@ -93,6 +93,17 @@
       <div class="note" id="banner-note"></div>
     </div>
 
+    <!--
+      日程の絞り込み。
+      1つの行事を複数日程で開催し、参加者が1日を選ぶ運用のときだけ出す。
+      サーバーが日程を1つしか返さない行事では丸ごと隠れるので、
+      これまでどおりの画面のまま変わらない。
+    -->
+    <div class="card hidden" id="date-card">
+      <div class="count">今日受け付ける日程</div>
+      <div id="date-tabs" class="row" style="flex-wrap:wrap;"></div>
+    </div>
+
     <!-- カウント＋QR起動ボタン -->
     <div class="card">
       <div class="count" id="count-text"></div>
@@ -110,7 +121,7 @@
 
     <!-- 参加者一覧（常に表示） -->
     <div class="card" style="padding-bottom:8px;">
-      <input type="text" id="search" placeholder="単会・氏名で検索" oninput="renderList()" style="margin:0;">
+      <input type="text" id="search" placeholder="氏名・所属で検索" oninput="renderList()" style="margin:0;">
     </div>
     <div id="list"></div>
 
@@ -144,6 +155,25 @@ var scanner = null;
 var busy = false;
 var lastScan = { text: '', at: 0 };
 var doneCount = 0;
+
+/*
+ * 複数日程の行事で「今日はどの日の受付か」を保持する。
+ * 端末を持ち替えたり画面を閉じたりしても選び直さずに済むよう、行事ごとに記憶する。
+ * 空文字は「すべての日程を表示」を意味する。
+ */
+var dateKey = 'ec_rd_' + eventId;
+var activeDate = localStorage.getItem(dateKey) || '';
+
+var WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
+
+/** 「2026-09-10」を「9/10(木)」に縮める。ボタンに並べるので短くする */
+function shortDate(iso) {
+  var p = String(iso).split('-');
+  if (p.length !== 3) return iso;
+  var d = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+  if (isNaN(d.getTime())) return iso;
+  return Number(p[1]) + '/' + Number(p[2]) + '(' + WEEKDAYS[d.getDay()] + ')';
+}
 
 window.addEventListener('load', function () {
   if (!eventId) {
@@ -252,6 +282,7 @@ function loadList(firstTime) {
       items = res.list;
       document.getElementById('header-sub').textContent =
         currentEvent.name + (currentEvent.fee ? '　会費 ' + currentEvent.fee + '円' : '');
+      buildDateTabs();
       updateCount();
       renderList();
       if (firstTime) {
@@ -262,10 +293,56 @@ function loadList(firstTime) {
     .catch(function (e) { banner('error', '通信に失敗しました', e.message); });
 }
 
+/**
+ * 日程の切り替えボタンを組み立てる。
+ * サーバーが日程を1つしか返さない行事では何も出さない（従来どおりの画面）。
+ */
+function buildDateTabs() {
+  var dates = (currentEvent && currentEvent.dates) || [];
+  var card = document.getElementById('date-card');
+  if (dates.length <= 1) {
+    card.classList.add('hidden');
+    activeDate = '';
+    return;
+  }
+  // 記憶していた日程がこの行事の候補から外れていたら選び直してもらう
+  if (activeDate && dates.indexOf(activeDate) === -1) {
+    activeDate = '';
+    localStorage.removeItem(dateKey);
+  }
+
+  var box = document.getElementById('date-tabs');
+  box.innerHTML = '';
+  dates.concat(['']).forEach(function (d) {
+    var btn = document.createElement('button');
+    btn.className = (d === activeDate) ? 'primary' : 'secondary';
+    btn.style.cssText = 'flex:1 1 30%; min-height:44px; font-size:14px;';
+    btn.textContent = d === '' ? 'すべて' : shortDate(d);
+    btn.onclick = function () {
+      activeDate = d;
+      if (d) localStorage.setItem(dateKey, d);
+      else localStorage.removeItem(dateKey);
+      buildDateTabs();
+      updateCount();
+      renderList();
+    };
+    box.appendChild(btn);
+  });
+  card.classList.remove('hidden');
+}
+
+/** いま表示対象になっている申込者（日程で絞った結果） */
+function visibleItems() {
+  if (!activeDate) return items;
+  return items.filter(function (x) { return x.selectedDate === activeDate; });
+}
+
 function updateCount() {
-  var received = items.filter(function (x) { return !!x.paidAt; }).length;
+  var shown = visibleItems();
+  var received = shown.filter(function (x) { return !!x.paidAt; }).length;
+  var label = activeDate ? shortDate(activeDate) + '　' : '';
   document.getElementById('count-text').textContent =
-    '受付 ' + received + ' / ' + items.length + '名（この端末で ' + doneCount + '名）';
+    label + '受付 ' + received + ' / ' + shown.length + '名（この端末で ' + doneCount + '名）';
 }
 
 // ---- カメラ操作 ----
@@ -328,7 +405,15 @@ function onScan(text) {
         return;
       }
       doneCount++;
-      banner('ok', res.name + ' さん　受付完了', buildReceiptNote(res) + '\n\n次の人を受付するには「QRで受付する」を押してください');
+      // 別の日程で申し込んだ人が来た場合。受付は通したうえで気づけるようにする
+      var wrongDay = activeDate && res.selectedDate && res.selectedDate !== activeDate;
+      var note = buildReceiptNote(res);
+      if (wrongDay) {
+        note = (note ? note + '\n' : '') +
+          '※この方の申込は ' + shortDate(res.selectedDate) + ' です（受付は済ませました）';
+      }
+      banner(wrongDay ? 'warn' : 'ok', res.name + ' さん　受付完了',
+        note + '\n\n次の人を受付するには「QRで受付する」を押してください');
       loadList(false);
     })
     .catch(function (e) {
@@ -355,9 +440,10 @@ function buildReceiptNote(res) {
 function renderList() {
   var box = document.getElementById('list');
   var q = (document.getElementById('search').value || '').trim();
+  var shown = visibleItems();
   var filtered = q
-    ? items.filter(function (x) { return (x.tankai + x.name).indexOf(q) !== -1; })
-    : items;
+    ? shown.filter(function (x) { return (x.tankai + x.name).indexOf(q) !== -1; })
+    : shown;
 
   box.innerHTML = '';
   if (filtered.length === 0) {
@@ -366,8 +452,8 @@ function renderList() {
   }
 
   filtered.forEach(function (x) {
-    // 絞り込み後も通し番号は元リスト上の位置を使う
-    var num = items.indexOf(x) + 1;
+    // 通し番号は表示中の一覧での位置。日程で絞ったときも1から数えられるようにする
+    var num = shown.indexOf(x) + 1;
     var card = document.createElement('div');
     card.className = 'card';
     card.style.padding = '14px 16px';
@@ -381,6 +467,8 @@ function renderList() {
       '</div>';
     card.querySelector('.r-name').textContent = num + '. ' + x.name;
     var tankaiParts = [x.tankai];
+    // 「すべて」表示のときだけ日付を添える。日程で絞っているときは全員同じなので出さない
+    if (!activeDate && x.selectedDate) tankaiParts.push(shortDate(x.selectedDate));
     if (x.attend !== '参加') tankaiParts.push(x.attend === '早めに帰る' ? '早退' : x.attend);
     if (x.receiptNeeded) tankaiParts.push('領収証希望');
     card.querySelector('.r-tankai').textContent = tankaiParts.join('・');
