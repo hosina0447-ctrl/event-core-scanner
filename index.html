@@ -493,17 +493,15 @@ function renderList() {
       action.innerHTML =
         '<div style="display:flex; align-items:center; gap:8px;">' +
           '<span style="color:#12A67A; font-weight:700;">✓ 受付済み</span>' +
-          '<button class="secondary btn-undo" style="width:auto; min-height:40px; padding:0 12px; font-size:13px;">未受付に戻す</button>' +
+          '<button class="secondary btn-undo" style="width:auto; min-height:40px; padding:0 12px; font-size:13px;">受付を取り消し</button>' +
         '</div>';
       action.querySelector('.btn-undo').onclick = function () { rowAction(this, 'unmark', x); };
     } else {
       action.innerHTML =
         '<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">' +
           '<button class="primary btn-mark" style="width:auto; padding:0 20px;">受付する</button>' +
-          '<button class="secondary btn-cancel" style="width:auto; min-height:40px; padding:0 12px; font-size:13px; color:#C94A4A; border-color:#C94A4A;">受付を取り消し</button>' +
         '</div>';
       action.querySelector('.btn-mark').onclick = function () { rowAction(this, 'mark', x); };
-      action.querySelector('.btn-cancel').onclick = function () { confirmCancel(this, x); };
     }
     box.appendChild(card);
   });
@@ -535,40 +533,6 @@ function rowAction(button, action, x) {
     });
 }
 
-function confirmCancel(button, x) {
-  if (button.dataset.confirming !== '1') {
-    button.dataset.confirming = '1';
-    button.textContent = '本当に取り消し？';
-    clearTimeout(button._t);
-    button._t = setTimeout(function () {
-      button.dataset.confirming = '';
-      button.textContent = '受付を取り消し';
-    }, 5000);
-    return;
-  }
-  clearTimeout(button._t);
-  button.disabled = true;
-  button.textContent = '処理中...';
-  api({ action: 'cancel', token: token, responseId: x.responseId })
-    .then(function (res) {
-      if (!res.ok) {
-        button.disabled = false;
-        button.dataset.confirming = '';
-        button.textContent = '受付を取り消し';
-        if (handleApiError(res.message)) return;
-        banner('error', res.message, '');
-        return;
-      }
-      banner('warn', x.name + ' さんの申し込みを取り消しました', '本人へ取り消しの連絡メールを送信しました');
-      loadList(false);
-    })
-    .catch(function (e) {
-      button.disabled = false;
-      button.dataset.confirming = '';
-      button.textContent = '受付を取り消し';
-      banner('error', '通信に失敗しました', e.message);
-    });
-}
 
 // ---- 結果表示 ----
 function banner(kind, title, note) {
