@@ -500,7 +500,7 @@ function renderList() {
       action.innerHTML =
         '<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">' +
           '<button class="primary btn-mark" style="width:auto; padding:0 20px;">受付する</button>' +
-          '<button class="secondary btn-cancel" style="width:auto; min-height:40px; padding:0 12px; font-size:13px; color:#C94A4A; border-color:#C94A4A;">取消し</button>' +
+          '<button class="secondary btn-cancel" style="width:auto; min-height:40px; padding:0 12px; font-size:13px; color:#C94A4A; border-color:#C94A4A;">受付を取り消し</button>' +
         '</div>';
       action.querySelector('.btn-mark').onclick = function () { rowAction(this, 'mark', x); };
       action.querySelector('.btn-cancel').onclick = function () { confirmCancel(this, x); };
@@ -538,11 +538,11 @@ function rowAction(button, action, x) {
 function confirmCancel(button, x) {
   if (button.dataset.confirming !== '1') {
     button.dataset.confirming = '1';
-    button.textContent = '本当に取消し？';
+    button.textContent = '本当に取り消し？';
     clearTimeout(button._t);
     button._t = setTimeout(function () {
       button.dataset.confirming = '';
-      button.textContent = '取消し';
+      button.textContent = '受付を取り消し';
     }, 5000);
     return;
   }
@@ -554,7 +554,7 @@ function confirmCancel(button, x) {
       if (!res.ok) {
         button.disabled = false;
         button.dataset.confirming = '';
-        button.textContent = '取消し';
+        button.textContent = '受付を取り消し';
         if (handleApiError(res.message)) return;
         banner('error', res.message, '');
         return;
@@ -565,7 +565,7 @@ function confirmCancel(button, x) {
     .catch(function (e) {
       button.disabled = false;
       button.dataset.confirming = '';
-      button.textContent = '取消し';
+      button.textContent = '受付を取り消し';
       banner('error', '通信に失敗しました', e.message);
     });
 }
