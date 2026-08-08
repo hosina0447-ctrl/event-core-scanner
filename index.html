@@ -110,11 +110,12 @@
       <button id="camera-btn" class="primary" onclick="openCamera()">📷 QRで受付する</button>
     </div>
 
-    <!-- カメラパネル（タップで表示、スキャン成功で自動的に消える） -->
+    <!-- カメラパネル（ボタンで表示。受付が済んでも開いたままで、続けて読み取れる） -->
     <div id="qr-panel" class="card hidden">
       <div id="reader"></div>
       <p class="muted" style="text-align:center; margin:12px 0 8px;">
-        参加者のQRコードを枠内に映してください
+        参加者のQRコードを枠内に映してください<br>
+        続けて次の方を読み取れます
       </p>
       <button class="secondary" onclick="closeCamera()">カメラを閉じる</button>
     </div>
@@ -247,7 +248,7 @@ function logout() {
     }, 4000);
     return;
   }
-  stopScanner();
+  closeCamera();
   token = '';
   localStorage.removeItem(tokenKey);
   show('login-screen');
@@ -262,7 +263,7 @@ function handleApiError(message) {
   if (String(message).indexOf('セッション') !== -1 || String(message).indexOf('権限') !== -1) {
     token = '';
     localStorage.removeItem(tokenKey);
-    stopScanner();
+    closeCamera();
     show('login-screen');
     showErr(document.getElementById('login-error'), 'もう一度パスコードを入力してください。');
     return true;
@@ -394,26 +395,44 @@ function stopScanner() {
   s.stop().then(function () { s.clear(); }).catch(function () {});
 }
 
+/*
+ * カメラは受付が済んでも開いたままにする（2026-08-09決定）。
+ * 1件ごとに閉じていたが、行列があるときに毎回ボタンを押し直すことになり
+ * かえって時間がかかるため、続けてかざせるようにした。
+ * 同じQRが枠内に残って二重に読まれないよう、同一コードは5秒間無視する。
+ */
+var RESCAN_BLOCK_MS = 5000;
+
+/** バナーの結び。カメラが開いたままか閉じたかで案内を変える */
+function nextHint() {
+  return cameraIsOpen()
+    ? '続けて次の方のQRをかざしてください'
+    : '次の人を受付するには「QRで受付する」を押してください';
+}
+
+function cameraIsOpen() {
+  return !document.getElementById('qr-panel').classList.contains('hidden');
+}
+
 function onScan(text) {
   var now = Date.now();
-  if (busy || (text === lastScan.text && now - lastScan.at < 3000)) return;
+  if (busy || (text === lastScan.text && now - lastScan.at < RESCAN_BLOCK_MS)) return;
   lastScan = { text: text, at: now };
   busy = true;
   buzz();
 
-  // スキャン成功したらカメラをすぐ閉じる（電池節約）
-  closeCamera();
-
   api({ action: 'checkin', token: token, eventId: eventId, responseId: text, date: activeDate })
     .then(function (res) {
       busy = false;
+      // 読み取った直後は結果を読む間があるので、そこから5秒は同じQRを無視する
+      lastScan.at = Date.now();
       if (!res.ok) {
         if (handleApiError(res.message)) return;
-        banner('error', res.message, '次の人を受付するには「QRで受付する」を押してください');
+        banner('error', res.message, nextHint());
         return;
       }
       if (res.alreadyReceived) {
-        banner('warn', res.name + ' さん', '※すでに受付済みです\n次の人を受付するには「QRで受付する」を押してください');
+        banner('warn', res.name + ' さん', '※すでに受付済みです\n' + nextHint());
         return;
       }
       doneCount++;
@@ -426,12 +445,13 @@ function onScan(text) {
           '※この方の申込は ' + applied.map(shortDate).join('・') + ' です（受付は済ませました）';
       }
       banner(wrongDay ? 'warn' : 'ok', res.name + ' さん　受付完了',
-        note + '\n\n次の人を受付するには「QRで受付する」を押してください');
+        note + '\n\n' + nextHint());
       loadList(false);
     })
     .catch(function (e) {
       busy = false;
-      banner('error', '通信に失敗しました', e.message + '\n次の人を受付するには「QRで受付する」を押してください');
+      lastScan.at = Date.now();
+      banner('error', '通信に失敗しました', e.message + '\n' + nextHint());
     });
 }
 
