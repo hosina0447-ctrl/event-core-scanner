@@ -444,7 +444,10 @@ function onScan(text) {
         note = (note ? note + '\n' : '') +
           '※この方の申込は ' + applied.map(shortDate).join('・') + ' です（受付は済ませました）';
       }
-      banner(wrongDay ? 'warn' : 'ok', res.name + ' さん　受付完了',
+      // 受け取る額を見出しに入れる（2026-08-09追加）。
+      // 参加区分によって金額が変わるようになったため、担当者がここを見ずに
+      // 通すと取りはぐれ・取り過ぎが起きる。本文ではなく見出しに出す。
+      banner(wrongDay ? 'warn' : 'ok', res.name + ' さん　' + amountLabel(res),
         note + '\n\n' + nextHint());
       loadList(false);
     })
@@ -455,6 +458,22 @@ function onScan(text) {
     });
 }
 
+/*
+ * 受付完了の見出しに出す、受け取る額（2026-08-09追加）。
+ *
+ * 朝礼委員会と懇親会のセット開催で、参加区分によって金額が変わるように
+ * なった。担当者が名前だけ見て通すと取りはぐれるため、いちばん目立つ
+ * 見出しに額を出す。0円のときは「お支払いなし」と明示して、集金しないことを
+ * はっきりさせる（空欄だと「まだ分からない」のか区別できない）。
+ *
+ * amount が返ってこない古いサーバーに繋いだ場合は「受付完了」に戻す。
+ */
+function amountLabel(res) {
+  if (typeof res.amount !== 'number') return '受付完了';
+  if (res.amount > 0) return res.amount.toLocaleString('ja-JP') + '円 お預かり';
+  return 'お支払いなし';
+}
+
 function buildReceiptNote(res) {
   var note = '';
   if (res.receiptIssued) {
@@ -463,8 +482,10 @@ function buildReceiptNote(res) {
   } else if (res.receiptSkippedReason) {
     note = res.receiptSkippedReason;
   }
-  if (res.attend && res.attend !== '参加') {
-    note = (note ? note + '\n' : '') + '参加区分：' + (res.attend === '早めに帰る' ? '早退' : res.attend);
+  // 参加区分は3つとも意味があるので、そのまま全部出す（2026-08-09変更）。
+  // 以前は「参加」を既定として省いていたが、その区分自体を廃止した
+  if (res.attend) {
+    note = (note ? note + '\n' : '') + '参加区分：' + res.attend;
   }
   return note;
 }
@@ -504,7 +525,8 @@ function renderList() {
     if (!activeDate && (x.selectedDates || []).length) {
       tankaiParts.push(x.selectedDates.map(shortDate).join('・'));
     }
-    if (x.attend !== '参加') tankaiParts.push(x.attend === '早めに帰る' ? '早退' : x.attend);
+    // 参加区分は3つとも意味があるので省略しない（2026-08-09変更）
+    if (x.attend) tankaiParts.push(x.attend);
     if (x.receiptNeeded) tankaiParts.push('領収証希望');
     card.querySelector('.r-tankai').textContent = tankaiParts.join('・');
 
@@ -517,10 +539,15 @@ function renderList() {
         '</div>';
       action.querySelector('.btn-undo').onclick = function () { rowAction(this, 'unmark', x); };
     } else {
+      // 一覧から受け付けるときも、押す前に金額が見えるようにする（2026-08-09追加）
       action.innerHTML =
         '<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">' +
-          '<button class="primary btn-mark" style="width:auto; padding:0 20px;">受付する</button>' +
+          '<button class="primary btn-mark" style="width:auto; padding:0 20px;"></button>' +
         '</div>';
+      action.querySelector('.btn-mark').textContent =
+        typeof x.amount === 'number' && x.amount > 0
+          ? x.amount.toLocaleString('ja-JP') + '円 受領'
+          : '受付する';
       action.querySelector('.btn-mark').onclick = function () { rowAction(this, 'mark', x); };
     }
     box.appendChild(card);
