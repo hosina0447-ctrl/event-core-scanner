@@ -199,12 +199,48 @@ function show(id) {
   });
 }
 
-function api(payload) {
+/*
+ * サーバーへの問い合わせ（2026-09-13にタイムアウトと再試行を追加）。
+ *
+ * 第1回（2026-09-12）の受付で「通信に失敗しました」が頻発した。原因は当時
+ * 受付のたびに領収証PDFの作成とメール送信が走り、1人あたり10〜20秒かかって
+ * いたこと（現在は停止済み）。会場のWi-Fiの一瞬の途切れにも弱かった。
+ *
+ * ・タイムアウト: 25秒で打ち切る（黙って待ち続けない）
+ * ・再試行: 通信エラー時に1回だけ自動でやり直す。受付（mark/checkin）は
+ *   2回呼んでも「すでに受付済み」と返るだけで二重登録にならないため安全
+ * ・サーバーが403などJSON以外を返した場合（デプロイ直後の数分に起きる）は、
+ *   その旨を分かる言葉にして返す
+ */
+var API_TIMEOUT_MS = 25000;
+
+function api(payload, isRetry) {
+  var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  var timer = controller ? setTimeout(function () { controller.abort(); }, API_TIMEOUT_MS) : null;
+
   return fetch(appUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(payload)
-  }).then(function (r) { return r.json(); });
+    body: JSON.stringify(payload),
+    signal: controller ? controller.signal : undefined
+  })
+  .then(function (r) {
+    return r.text().then(function (text) {
+      try {
+        return JSON.parse(text);
+      } catch (e) {
+        // JSONでない＝GASのエラーページやログイン画面。中身は見せず状況だけ伝える
+        throw new Error('サーバーが応答できない状態です（HTTP ' + r.status + '）。しばらくして再度お試しください');
+      }
+    });
+  })
+  .catch(function (e) {
+    var msg = e && e.name === 'AbortError' ? '応答に時間がかかりすぎました' : (e && e.message ? e.message : String(e));
+    if (!isRetry) return api(payload, true);   // 1回だけ自動再試行
+    throw new Error(msg);
+  })
+  .then(function (res) { if (timer) clearTimeout(timer); return res; },
+        function (e) { if (timer) clearTimeout(timer); throw e; });
 }
 
 // ---- パスコードログイン ----
@@ -454,7 +490,11 @@ function onScan(text) {
     .catch(function (e) {
       busy = false;
       lastScan.at = Date.now();
-      banner('error', '通信に失敗しました', e.message + '\n' + nextHint());
+      // 受付はサーバー側で先に記録されるため、通信が途中で切れても
+      // 済んでいることが多い。一覧を読み直して「✓ 受付済み」で確かめてもらう
+      banner('error', '通信に失敗しました',
+        e.message + '\n受付は記録されている可能性があります。下の一覧で「✓ 受付済み」を確認してください\n' + nextHint());
+      loadList(false);
     });
 }
 
@@ -576,7 +616,10 @@ function rowAction(button, action, x) {
     .catch(function (e) {
       button.disabled = false;
       button.textContent = original;
-      banner('error', '通信に失敗しました', e.message);
+      // 受付はサーバー側で先に記録されるため、一覧を読み直して結果を確かめてもらう
+      banner('error', '通信に失敗しました',
+        e.message + '\n受付は記録されている可能性があります。一覧の「✓ 受付済み」を確認してください');
+      loadList(false);
     });
 }
 
