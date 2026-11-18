@@ -72,6 +72,19 @@
 
 <div class="container">
 
+  <!--
+    アプリの中のブラウザ（LINE等）で開いたときの案内（2026-11-18追加）。
+    AndroidのLINEのブラウザなどはカメラの許可を出さないため、QR受付ができない。
+    Chromeで開き直してもらう。一覧からの受付はこのままでも使える。
+  -->
+  <div class="card hidden" id="inapp-card" style="border:2px solid #E0322E;">
+    <div style="font-weight:700; color:#C94A4A; margin-bottom:6px;">このままではカメラが使えません</div>
+    <p class="muted" style="margin:0 0 10px;" id="inapp-text"></p>
+    <button class="primary" onclick="openInChrome()">Chromeで開き直す</button>
+    <p class="muted" style="margin:8px 0 0;">開き直したら、もう一度パスコードを入力してください。<br>一覧からお名前を選ぶ受付は、このままでも使えます。</p>
+  </div>
+
+
   <!-- パスコード入力 -->
   <div id="login-screen" class="card hidden">
     <h2>受付をはじめる</h2>
@@ -178,6 +191,7 @@ function shortDate(iso) {
 }
 
 window.addEventListener('load', function () {
+  try { showInAppNotice(); } catch (e) { /* 案内が出せなくても受付は続ける */ }
   if (!eventId) {
     document.getElementById('login-guide').textContent =
       'この画面は、管理画面で発行した受付URLから開いてください。（行事が指定されていません）';
@@ -409,19 +423,97 @@ function closeCamera() {
   document.getElementById('camera-btn').disabled = false;
 }
 
+/*
+ * カメラの起動（2026-11-18にAndroid向けの手当てを追加）。
+ * まず「背面カメラ」の指定で起動し、だめならカメラの一覧から背面カメラを
+ * 選んでもう一度試す（機種によって背面カメラの指定を受け付けないため）。
+ * それでも起動できないときは、原因ごとに何をすればよいかを日本語で出す。
+ */
+var SCAN_CONFIG = { fps: 10, qrbox: function (w, h) { var n = Math.floor(Math.min(w, h) * 0.7); return { width: n, height: n }; } };
+
 function startScanner() {
   if (scanner) return;
-  scanner = new Html5Qrcode('reader');
-  scanner.start(
-    { facingMode: 'environment' },
-    { fps: 10, qrbox: { width: 250, height: 250 } },
-    onScan,
-    function () { /* 読み取り失敗はフレームごとに大量に出るので無視 */ }
-  ).catch(function (err) {
-    scanner = null;
+  if (typeof Html5Qrcode === 'undefined') {
     closeCamera();
-    banner('error', 'カメラを起動できませんでした', '一覧からお名前を選んで受付してください\n（' + err + '）');
-  });
+    banner('error', 'QR読み取りの部品を読み込めませんでした', '電波のよい場所で画面を再読み込みしてください\n一覧からお名前を選ぶ受付は使えます');
+    return;
+  }
+  scanner = new Html5Qrcode('reader');
+  var s = scanner;
+  s.start({ facingMode: 'environment' }, SCAN_CONFIG, onScan, function () {})
+    .catch(function (err) {
+      if (cameraErrorName(err) === 'NotAllowedError') throw err; // 許可がないなら選び直しても同じ
+      return Html5Qrcode.getCameras().then(function (cams) {
+        if (!cams || !cams.length) throw err;
+        var back = cams.filter(function (c) { return /back|rear|environment|背面|後/i.test(c.label || ''); });
+        var cam = back.length ? back[back.length - 1] : cams[cams.length - 1];
+        return s.start({ deviceId: { exact: cam.id } }, SCAN_CONFIG, onScan, function () {});
+      });
+    })
+    .catch(function (err) {
+      scanner = null;
+      closeCamera();
+      var help = cameraErrorHelp(err);
+      banner('error', help.title, help.note + '\n一覧からお名前を選ぶ受付は使えます\n（' + cameraErrorName(err) + '）');
+      if (inAppBrowserName()) document.getElementById('inapp-card').classList.remove('hidden');
+    });
+}
+
+function cameraErrorName(err) {
+  var t = (err && err.name) ? err.name : String(err || '');
+  var m = t.match(/(NotAllowedError|NotFoundError|NotReadableError|OverconstrainedError|SecurityError|AbortError|NotSupportedError|TypeError)/);
+  return m ? m[1] : t.substring(0, 80);
+}
+
+function cameraErrorHelp(err) {
+  var name = cameraErrorName(err);
+  if (inAppBrowserName()) {
+    return { title: 'このブラウザではカメラが使えません', note: '画面上の「Chromeで開き直す」を押してください' };
+  }
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    return { title: 'カメラの使用が許可されていません',
+      note: 'アドレス欄の左の印（鍵や設定のマーク）を押し、\n「権限」→「カメラ」を「許可」にしてから、画面を再読み込みしてください' };
+  }
+  if (name === 'NotReadableError' || name === 'AbortError') {
+    return { title: 'カメラを使えませんでした', note: '他のアプリ（カメラ・LINE・ビデオ通話など）を閉じてから、もう一度押してください' };
+  }
+  if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+    return { title: 'カメラが見つかりませんでした', note: '画面を再読み込みして、もう一度押してください' };
+  }
+  return { title: 'カメラを起動できませんでした', note: '画面を再読み込みして、もう一度押してください' };
+}
+
+/** アプリの中のブラウザ（LINE・Facebook・Instagram・その他のWebView）なら名前を返す */
+function inAppBrowserName() {
+  var ua = navigator.userAgent || '';
+  if (/ Line\//i.test(ua)) return 'LINE';
+  if (/FBAN|FBAV/i.test(ua)) return 'Facebook';
+  if (/Instagram/i.test(ua)) return 'Instagram';
+  if (/Android/i.test(ua) && /; wv\)/.test(ua)) return 'アプリ';
+  return '';
+}
+
+/** 同じ画面をChromeで開き直す。LINEは openExternalBrowser=1 で外のブラウザに切り替わる */
+function openInChrome() {
+  var url = location.href.replace(/[?&]openExternalBrowser=1/, '');
+  if (inAppBrowserName() === 'LINE') {
+    location.href = url + (url.indexOf('?') >= 0 ? '&' : '?') + 'openExternalBrowser=1';
+    return;
+  }
+  if (/Android/i.test(navigator.userAgent)) {
+    location.href = 'intent://' + url.replace(/^https?:\/\//, '') + '#Intent;scheme=https;package=com.android.chrome;end';
+    return;
+  }
+  banner('error', 'Chromeで開き直してください', 'この画面のURLをコピーして、ChromeかSafariに貼り付けて開いてください');
+}
+
+/** AndroidのLINE等で開いたときは、最初から案内を出しておく */
+function showInAppNotice() {
+  var name = inAppBrowserName();
+  if (!name || !/Android/i.test(navigator.userAgent)) return;
+  document.getElementById('inapp-text').textContent =
+    name + 'の中のブラウザで開いています。このブラウザではQRを読むカメラが使えないため、Chromeで開き直してください。';
+  document.getElementById('inapp-card').classList.remove('hidden');
 }
 
 function stopScanner() {
